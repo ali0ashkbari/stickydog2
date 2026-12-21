@@ -1,0 +1,5 @@
+node_modules
+dist
+phone/www
+phone/android
+phone/node_modules

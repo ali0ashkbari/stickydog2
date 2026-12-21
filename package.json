@@ -1,0 +1,9 @@
+{
+  "name": "dog-sticky",
+  "version": "3.0.0",
+  "description": "Sticky note with a dog",
+  "main": "main.js",
+  "scripts": { "start": "electron .", "build": "electron-builder --win portable" },
+  "devDependencies": { "electron": "^33.0.0", "electron-builder": "^25.0.0" },
+  "build": { "appId": "local.dogsticky", "productName": "DogSticky", "files": ["main.js", "preload.js", "icon.png", "app/**"], "win": { "target": "portable", "icon": "icon.png" } }
+}
