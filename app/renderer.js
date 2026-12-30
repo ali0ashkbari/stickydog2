@@ -9,6 +9,14 @@ let S = { groups: [], tasks: [] }, mode = 'in', busy = false, hovering = false, 
   party = false, ringing = 0, deferred = false, lastG = 'inbox', queue = Promise.resolve(), lt, tt, pt;
 const live = a => a.filter(x => !x.del), byC = (a, b) => a.c - b.c;
 const fmt = ms => new Date(ms).toLocaleString('fa-IR', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+const DAYS = [[6, 'ش'], [0, 'ی'], [1, 'د'], [2, 'س'], [3, 'چ'], [4, 'پ'], [5, 'ج']];   // Saturday first
+const dkey = ms => { const d = new Date(ms); return d.getFullYear() * 1e4 + (d.getMonth() + 1) * 100 + d.getDate(); };
+const nextOcc = (t, after) => {                // next time (> after) matching the task's weekdays and time of day
+  const ds = new Set([...t.rep].map(Number)), d = new Date(after); d.setHours(0, 0, 0, 0);
+  for (let i = 0; i < 9; i++) { const c = new Date(d); c.setDate(d.getDate() + i); c.setHours(0, t.tod, 0, 0); if (c.getTime() > after && ds.has(c.getDay())) return c.getTime(); }
+  return null;
+};
+const repLabel = r => r.length === 7 ? 'هر روز' : DAYS.filter(([d]) => r.includes(d)).map(x => x[1]).join('،');
 const loc = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 
 // ---------- state ----------
@@ -71,7 +79,12 @@ function ask(title, fields, btns, body) {
     const h = el('h3'); h.textContent = title; f.append(h);
     if (body) { const p = el('p'); p.textContent = body; p.dir = 'auto'; f.append(p); }
     for (const x of fields) {
-      const l = el('label'); l.textContent = x.label; let i;
+      const l = el(x.type === 'days' ? 'div' : 'label', x.type === 'days' ? 'lab' : ''); l.textContent = x.label; let i;
+      if (x.type === 'days') {
+        const sel = new Set([...(x.value || '')].map(Number)), box = el('div', 'days');
+        for (const [d, lb] of DAYS) { const b = el('button', sel.has(d) ? 'on' : ''); b.type = 'button'; b.textContent = lb; b.onclick = () => { sel.has(d) ? sel.delete(d) : sel.add(d); b.classList.toggle('on'); }; box.append(b); }
+        inputs[x.k] = { get value() { return [...sel].sort().join(''); } }; l.append(box); f.append(l); continue;
+      }
       if (x.type === 'select') { i = el('select'); for (const [v, t] of x.options) { const o = el('option'); o.value = v; o.textContent = t; i.append(o); } }
       else { i = el('input'); i.type = x.type || 'text'; i.dir = 'auto'; }
       i.value = x.value ?? ''; inputs[x.k] = i; l.append(i); f.append(l);
@@ -112,7 +125,7 @@ function makeLi(t, txt) {
   const li = el('li'), lb = el('label', 'chk'), cb = el('input'), sp = el('span', 't' + (t.done ? ' done' : '')), mid = el('div', 'mid');
   li.dataset.id = t.id; cb.type = 'checkbox'; cb.checked = t.done; lb.append(cb, el('i'));
   sp.dir = 'auto'; sp.textContent = txt; sp.onclick = () => editTask(t); mid.append(sp);
-  if (t.alarm && !t.done) { const c = el('span', 'chip'); c.textContent = '⏰ ' + fmt(t.alarm); mid.append(c); }
+  if (t.alarm && (!t.done || t.rep)) { const c = el('span', 'chip'); c.textContent = t.rep ? `🔁 ${repLabel(t.rep)} · ${new Date(2000, 0, 1, 0, t.tod).toLocaleTimeString('fa-IR', { hour: '2-digit', minute: '2-digit' })}` : '⏰ ' + fmt(t.alarm); mid.append(c); }
   cb.onchange = () => toggle(t, sp, li, cb); li.append(lb, mid); return li;
 }
 
@@ -135,9 +148,11 @@ function crumbs(li) {
   }
 }
 async function toggle(t, sp, li, cb) {
-  t.done = cb.checked; t.u = now(); save();
+  t.done = cb.checked; t.u = now();
+  if (t.done && t.rep && t.alarm > now() && dkey(t.alarm) === dkey(now())) { t.alarm = nextOcc(t, t.alarm); delete firedMap[t.id]; }   // skip today's alarm
+  save();
   if (!t.done) { sp.classList.remove('done', 'biting'); return; }
-  li.querySelector('.chip')?.remove(); nBite++; refresh(); sp.classList.add('biting'); crumbs(li);
+  if (!t.rep) li.querySelector('.chip')?.remove(); nBite++; refresh(); sp.classList.add('biting'); crumbs(li);
   await wait(1000); sp.classList.remove('biting'); if (t.done) sp.classList.add('done'); nBite--; refresh();
   if (!nBite && live(S.tasks).length && live(S.tasks).every(k => k.done)) { party = true; refresh(); await wait(2200); party = false; }
   render(); refresh(); reconcile();
@@ -147,12 +162,15 @@ async function editTask(t) {
   const r = await ask('ویرایش کار', [
     { k: 'text', label: 'متن', value: t.text },
     { k: 'g', label: 'گروه', type: 'select', value: t.g, options: gs.map(g => [g.id, g.name]) },
-    { k: 'alarm', label: 'زنگ یادآوری', type: 'datetime-local', value: t.alarm ? loc(t.alarm) : '' }
+    { k: 'alarm', label: 'زنگ یادآوری', type: 'datetime-local', value: t.alarm ? loc(t.alarm) : '' },
+    { k: 'rep', label: 'تکرار در روزهای هفته (هیچ‌کدام = فقط یک‌بار)', type: 'days', value: t.rep || '' }
   ], [{ label: 'ذخیره', val: 'ok', cls: 'pri' }, { label: 'حذف', val: 'del', cls: 'dng' }, { label: 'بستن', val: 'x' }]);
   if (r.act === 'ok') {
     t.text = r.v.text.trim() || t.text; t.g = r.v.g;
-    const a = r.v.alarm ? new Date(r.v.alarm).getTime() : null;
-    if (a !== t.alarm) { t.alarm = a; delete firedMap[t.id]; }
+    const a = r.v.alarm ? new Date(r.v.alarm).getTime() : null, old = t.alarm;
+    if (a && r.v.rep) { const d = new Date(a); t.rep = r.v.rep; t.tod = d.getHours() * 60 + d.getMinutes(); t.alarm = nextOcc(t, Math.max(a - 1, now())); }
+    else { t.alarm = a; t.rep = ''; delete t.tod; if (!a && r.v.rep) toast('برای تکرار، ساعت زنگ را هم بگذارید'); }
+    if (t.alarm !== old) delete firedMap[t.id];
   } else if (r.act === 'del') t.del = true; else return;
   t.u = now(); save(); render();
 }
@@ -194,10 +212,14 @@ function beep() {
   } catch {}
 }
 function checkAlarms() {
+  let ch = false;
   for (const t of S.tasks) {
-    if (t.del || t.done || !t.alarm || t.alarm > now() || firedMap[t.id] === t.alarm) continue;
+    if (t.del) continue;
+    if (t.rep && t.done && t.alarm && dkey(t.alarm) <= dkey(now())) { t.done = false; t.u = now(); ch = true; }   // new day for a repeating task
+    if (t.done || !t.alarm || t.alarm > now() || firedMap[t.id] === t.alarm) continue;
     firedMap[t.id] = t.alarm; localStorage.setItem(FKEY, JSON.stringify(firedMap)); ringQ = ringQ.then(() => ring(t));
   }
+  if (ch) { save(); render(); }
 }
 async function ring(t) {
   if (t.done || t.del) return;
@@ -207,6 +229,7 @@ async function ring(t) {
   const r = await ask('⏰ وقتشه!', [], [{ label: 'انجام شد ✓', val: 'done', cls: 'pri' }, { label: '۱۰ دقیقه بعد', val: 'snz' }, { label: 'بستن', val: 'x' }], t.text);
   clearInterval(iv);
   if (r.act === 'done') { t.done = true; t.u = now(); } else if (r.act === 'snz') { t.alarm = now() + 6e5; t.u = now(); }
+  if (t.rep && r.act !== 'snz') { t.alarm = nextOcc(t, now()); t.u = now(); }   // repeating: jump to the next occurrence
   ringing--; save(); render(); refresh(); reconcile();
 }
 const LN = () => window.Capacitor?.Plugins?.LocalNotifications;
@@ -216,8 +239,12 @@ function phoneAlarms() {                       // on the phone the alarms are sc
   pt = setTimeout(async () => {
     try {
       const p = await LN().getPending(); if (p.notifications.length) await LN().cancel({ notifications: p.notifications });
-      const l = live(S.tasks).filter(t => !t.done && t.alarm > now()).slice(0, 60).map(t => ({ id: hid(t.id), title: '⏰ یادآوری', body: t.text, channelId: 'alarm', schedule: { at: new Date(t.alarm), allowWhileIdle: true } }));
-      if (l.length) await LN().schedule({ notifications: l });
+      const l = [], base = t => ({ title: '⏰ یادآوری', body: t.text, channelId: 'alarm' });
+      for (const t of live(S.tasks)) {
+        if (t.rep && t.alarm) { for (const d of t.rep) l.push({ ...base(t), id: (hid(t.id) % 1e8) * 10 + +d, schedule: { on: { weekday: +d + 1, hour: Math.floor(t.tod / 60), minute: t.tod % 60 }, allowWhileIdle: true } }); }
+        else if (!t.done && t.alarm > now()) l.push({ ...base(t), id: hid(t.id), schedule: { at: new Date(t.alarm), allowWhileIdle: true } });
+      }
+      if (l.length) await LN().schedule({ notifications: l.slice(0, 60) });
     } catch {}
   }, 800);
 }
